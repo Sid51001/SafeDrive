@@ -4,13 +4,19 @@
   "private": true,
   "description": "Zero-backend voice reminder PWA, ready for web deployment and Capacitor APK wrapping",
   "scripts": {
-    "serve": "npx serve .",
+    "serve": "npx serve www",
     "cap:sync": "npx cap sync",
+    "cap:assets": "npx @capacitor/assets generate --android --iconBackgroundColor \"#132435\" --splashBackgroundColor \"#132435\"",
     "cap:open:android": "npx cap open android"
   },
   "devDependencies": {
-    "@capacitor/cli": "^6.0.0",
-    "@capacitor/core": "^6.0.0",
-    "@capacitor/android": "^6.0.0"
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^6.2.4",
+    "@capacitor/core": "^6.2.4"
+  },
+  "dependencies": {
+    "@capacitor-community/keep-awake": "^5.0.1",
+    "@capacitor-community/text-to-speech": "^5.1.0"
   }
 }

@@ -38,9 +38,14 @@ function addLog(label, status) {
 
 // ---------- voice ----------
 function setChip(id, s, text) { const c = $(id); if (!c) return; c.dataset.s = s; c.textContent = text; }
+const isNative = () => !!window.Capacitor?.isNativePlatform?.();
+const ttsPlugin = () => isNative() ? window.Capacitor?.Plugins?.TextToSpeech : null;
+const voiceKey = v => `${v.name}||${v.lang || ''}`;
+const rateVal = () => Math.min(2, Math.max(0.5, +store.get('rate', 1) || 1));
+let nativeVoices = [];
 function unlock() {
   try { const C = window.AudioContext || window.webkitAudioContext; if (C) { actx = actx || new C(); actx.resume?.(); } } catch {}
-  try { if ('speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } } catch {}
+  try { if (!isNative() && 'speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } } catch {}
 }
 function beep() {
   try {
@@ -50,9 +55,13 @@ function beep() {
       os.connect(g).connect(actx.destination); os.start(t+o); os.stop(t+o+.18); });
   } catch {}
 }
+function allVoices() {
+  if (isNative()) return nativeVoices;
+  return 'speechSynthesis' in window ? speechSynthesis.getVoices() : [];
+}
 function pickVoice() {
-  const vs = 'speechSynthesis' in window ? speechSynthesis.getVoices() : [], n = store.get('voice','');
-  return vs.find(v => v.name === n) || vs.find(v => v.lang === 'en-SG') || vs.find(v => v.lang.startsWith('en')) || null;
+  const key = store.get('voice', ''), vs = allVoices();
+  return vs.find(v => voiceKey(v) === key) || vs.find(v => v.name === key) || vs.find(v => v.lang === 'en-SG') || vs.find(v => String(v.lang || '').startsWith('en')) || null;
 }
 function announce(text, label) {
   $('message').textContent = text; $('subline').innerHTML = esc(label) + ' · Elapsed <span id="elapsed">00:00</span>';
@@ -65,11 +74,24 @@ function pump() {
   let started = false, wd;
   let fin = false;
   const done = () => { if (fin) return; fin = true; clearTimeout(wd); $('dash').classList.remove('talking'); const next = () => { speaking = false; pump(); }; queue.length ? setTimeout(next, 3000) : next(); };  // 3 s gap if reminders overlap
-  const fail = () => { setChip('chipVoice','bad','Voice blocked'); beep(); navigator.vibrate?.([300,150,300]); addLog(it.label, 'alert only'); done(); };
+  const fail = () => { setChip('chipVoice','bad', isNative() ? 'Voice error' : 'Voice blocked'); beep(); navigator.vibrate?.([300,150,300]); addLog(it.label, 'alert only'); done(); };
+  if (isNative()) {
+    const p = ttsPlugin();
+    if (!p?.speak) { fail(); return; }
+    const v = pickVoice(), idx = v ? nativeVoices.indexOf(v) : -1;
+    const opts = { text: it.text, lang: v?.lang || 'en-SG', rate: rateVal(), pitch: 1.0, volume: 1.0 };
+    if (idx >= 0) opts.voice = idx;
+    let settled = false;
+    const finish = good => { if (settled) return; settled = true; clearTimeout(wd); good ? (addLog(it.label, 'spoken'), done()) : fail(); };
+    setChip('chipVoice','ok','Voice: Enabled'); $('dash').classList.add('talking');
+    wd = setTimeout(() => { if (settled) return; try { p.stop?.(); } catch {} finish(false); }, it.text.length*130 + 10000);
+    p.speak(opts).then(() => finish(true)).catch(() => finish(false));
+    return;
+  }
   if (!('speechSynthesis' in window)) { fail(); return; }
   const u = new SpeechSynthesisUtterance(it.text), v = pickVoice();
   if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'en-SG';
-  u.rate = Math.min(2, Math.max(0.5, +store.get('rate', 1) || 1));
+  u.rate = rateVal();
   u.onstart = () => { started = true; setChip('chipVoice','ok','Voice: Enabled'); $('dash').classList.add('talking'); };
   u.onend = () => { if (started) addLog(it.label, 'spoken'); done(); };
   u.onerror = e => (e.error === 'interrupted' || e.error === 'canceled') ? done() : fail();
@@ -77,9 +99,17 @@ function pump() {
   try { speechSynthesis.speak(u); } catch { fail(); }
 }
 function acquireWake() {
-  if (!('wakeLock' in navigator)) return;
-  navigator.wakeLock.request('screen').then(w => { wake = w; setChip('chipWake','ok','Screen: kept awake');
-    w.addEventListener('release', () => { if (wake === w) wake = null; setChip('chipWake','idle','Screen: normal'); }); }).catch(() => {});
+  if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+  if (wake && !wake.released) return;
+  navigator.wakeLock.request('screen').then(w => {
+    wake = w; setChip('chipWake','ok','Screen: kept awake');
+    w.addEventListener('release', () => {
+      if (wake !== w) return;
+      wake = null;
+      if (document.visibilityState === 'visible') setTimeout(acquireWake, 1000);
+      else setChip('chipWake','idle','Screen: normal');
+    });
+  }).catch(() => { setChip('chipWake','idle','Screen: normal'); });
 }
 let releaseSessionLock = null;
 function lockSession() {
@@ -173,7 +203,6 @@ async function startSession(resumed) {
   unlock();
   if (!(await lockSession())) {
     starting = false;
-    wake?.release().catch(() => {}); wake = null;
     $('message').textContent = 'SafeDrive is already running in another tab.';
     $('subline').textContent = 'Only one tab can run a session at a time.';
     return;
@@ -200,8 +229,8 @@ async function startSession(resumed) {
 function endSession() {
   if (!session) return;
   session = null; queue = []; speaking = false; try { speechSynthesis.cancel(); } catch {}
+  if (isNative()) { try { ttsPlugin()?.stop?.()?.catch?.(() => {}); } catch {} }
   unlockSession();
-  wake?.release().catch(() => {}); wake = null; setChip('chipWake','idle','Screen: normal');
   store.set('active', '0');
   $('startBtn').hidden = false; $('endBtn').hidden = true;
   $('statusBadge').textContent = 'Not driving'; $('statusBadge').classList.remove('live'); $('dash').classList.remove('run','talking'); setChip('chipVoice','idle','Voice: Disabled');
@@ -292,10 +321,27 @@ function addCustom() {
 let lastFocus = null;
 function openSettings() { lastFocus = document.activeElement; $('settings').hidden = false; $('settingsClose').focus(); fillVoices(); }
 function closeSettings() { $('settings').hidden = true; lastFocus?.focus(); }
-function fillVoices() {
-  if (!('speechSynthesis' in window)) return;
-  const vs = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en')), cur = pickVoice()?.name;
-  $('voiceSel').innerHTML = vs.length ? vs.map(v => `<option ${v.name === cur ? 'selected' : ''}>${esc(v.name)}</option>`).join('') : '<option>Default voice</option>';
+async function loadNativeVoices() {
+  const p = ttsPlugin();
+  if (!p?.getSupportedVoices) { nativeVoices = []; return; }
+  try { nativeVoices = arr((await p.getSupportedVoices())?.voices).filter(v => v && typeof v.name === 'string'); }
+  catch { nativeVoices = []; }
+}
+async function fillVoices() {
+  const sel = $('voiceSel');
+  if (isNative()) {
+    if (!nativeVoices.length) { sel.innerHTML = '<option value="">Loading voices…</option>'; await loadNativeVoices(); }
+    const en = nativeVoices.filter(v => /^en/i.test(v.lang || '')), vs = en.length ? en : nativeVoices, cur = store.get('voice', '');
+    sel.innerHTML = vs.length
+      ? vs.map(v => { const k = voiceKey(v); return `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang || 'unknown')})</option>`; }).join('')
+      : '<option value="">Default voice</option>';
+    return;
+  }
+  if (!('speechSynthesis' in window)) { sel.innerHTML = '<option value="">Default voice</option>'; return; }
+  const all = speechSynthesis.getVoices(), en = all.filter(v => /^en/i.test(v.lang || '')), vs = en.length ? en : all, cur = store.get('voice', '');
+  sel.innerHTML = vs.length
+    ? vs.map(v => { const k = voiceKey(v); return `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang || 'unknown')})</option>`; }).join('')
+    : '<option value="">Default voice</option>';
 }
 function setTheme(t) { theme = t; store.set('theme', t); document.documentElement.dataset.theme = t; $('themeBtn').textContent = t === 'dark' ? '🌙' : '☀️'; }
 
@@ -304,7 +350,7 @@ document.addEventListener('DOMContentLoaded', () => {
   setTheme(theme); document.documentElement.dataset.size = store.get('size', 'normal');
   $('large').checked = store.get('size','normal') === 'large'; $('rate').value = store.get('rate', 1);
   $('startBtn').disabled = true;
-  syncDay(dateOf(sgtNow())); load(); tick(); setInterval(tick, 1000);
+  syncDay(dateOf(sgtNow())); load(); tick(); acquireWake(); setInterval(tick, 1000);
   if (store.get('active','0') === '1' && Date.now() - (+store.get('sessTs', 0)) < 12*3600e3) $('resumeBar').hidden = false;
   $('clearLog').onclick = clearLog; $('startBtn').onclick = () => startSession(false); $('endBtn').onclick = endSession; $('resumeBtn').onclick = () => startSession(true);
   $('themeBtn').onclick = () => setTheme(theme === 'dark' ? 'light' : 'dark');
@@ -318,8 +364,9 @@ document.addEventListener('DOMContentLoaded', () => {
   $('large').onchange = e => { const v = e.target.checked ? 'large' : 'normal'; store.set('size', v); document.documentElement.dataset.size = v; };
   $('custList').onclick = e => { const ed = e.target.closest('.edit'), pl = e.target.closest('.play'); if (ed) return editCustom(+ed.dataset.i); if (pl) { unlock(); const r = custom[+pl.dataset.i]; return announce(r.message, r.label + ' (test)'); } const b = e.target.closest('.del'); if (!b) return; editIdx = -1; $('custAdd').textContent = 'Add reminder'; custom.splice(+b.dataset.i, 1); store.set('customReminders', JSON.stringify(custom)); renderCustom(); listSig = ''; render(); };
   $('reminderList').onchange = e => { const id = e.target.dataset.id; if (!id) return; e.target.checked ? disabled.delete(id) : disabled.add(id); store.set('disabled', JSON.stringify([...disabled])); listSig = ''; render(); };
-  if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = fillVoices;
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (session) { acquireWake(); actx?.resume?.(); } tick(); } });
+  if (isNative()) loadNativeVoices().then(fillVoices);
+  else if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = fillVoices;
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { acquireWake(); if (session) actx?.resume?.(); tick(); } });
   window.addEventListener('storage', e => {
     if (e.key === 'customReminders') {
       try { custom = cleanCustom(JSON.parse(e.newValue || '[]')); } catch { custom = []; }

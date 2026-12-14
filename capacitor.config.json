@@ -1,8 +1,10 @@
 {
   "appId": "com.drivesafety.voicereminder",
   "appName": "SafeDrive",
-  "webDir": ".",
-  "server": { "androidScheme": "https" },
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
   "plugins": {
     "LocalNotifications": {
       "smallIcon": "ic_stat_icon_config_sample",
