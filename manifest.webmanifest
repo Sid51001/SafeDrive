@@ -1,0 +1,14 @@
+{
+  "name": "SafeDrive",
+  "short_name": "SafeDrive",
+  "description": "Voice-based driving safety reminders. Start a session when you drive, end it whenever you want.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#121821",
+  "theme_color": "#121821",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

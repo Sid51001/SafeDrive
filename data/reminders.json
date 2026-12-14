@@ -1,0 +1,48 @@
+{
+  "reminders": [
+    {
+      "id": "welcome",
+      "kind": "welcome",
+      "label": "Welcome",
+      "message": "Good morning! Stay alert today. Getting back home safely is what matters most.",
+      "before": "12:00",
+      "oncePerDay": true
+    },
+    {
+      "id": "card",
+      "kind": "relative",
+      "label": "Card reminder",
+      "message": "Important! Make sure your payment card is inserted in your in-vehicle unit before you drive, so your ERP charges can be paid.",
+      "offsets": [2, 7]
+    },
+    {
+      "id": "r1",
+      "kind": "clock",
+      "label": "Reminder 1",
+      "message": "Stay alert. Eyes on the road. The vehicle ahead can stop suddenly. Keep a safe following distance of at least three seconds.",
+      "times": ["08:20", "08:40", "09:00", "09:20", "09:40", "10:00"]
+    },
+    {
+      "id": "r2",
+      "kind": "clock",
+      "label": "Fixed objects",
+      "message": "Stay alert for fixed objects. Check your clearance before you reverse, turn or move forward.",
+      "times": ["11:00", "11:30", "12:00", "12:30", "13:00", "13:30"]
+    },
+    {
+      "id": "resume",
+      "kind": "resume",
+      "label": "Resume",
+      "message": "Lunch is over. Time to focus. Stay alert and keep your eyes on the road.",
+      "window": ["12:00", "14:00"],
+      "oncePerDay": true
+    },
+    {
+      "id": "r3",
+      "kind": "clock",
+      "label": "Reminder 3",
+      "message": "Don't relax yet. Stay alert and take extra care turning into lanes. Signal clearly so other drivers can react.",
+      "times": ["17:00", "17:15", "17:30", "17:45"]
+    }
+  ]
+}

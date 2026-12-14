@@ -1,0 +1,16 @@
+{
+  "name": "drive-voice-reminder",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-backend voice reminder PWA, ready for web deployment and Capacitor APK wrapping",
+  "scripts": {
+    "serve": "npx serve .",
+    "cap:sync": "npx cap sync",
+    "cap:open:android": "npx cap open android"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.0.0",
+    "@capacitor/core": "^6.0.0",
+    "@capacitor/android": "^6.0.0"
+  }
+}
