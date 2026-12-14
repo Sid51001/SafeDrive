@@ -445,4 +445,17 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 });
-if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+// On Android the APK already serves www/ locally, so a Service Worker only risks
+// serving stale assets after an app update. Skip it there and clear any old one.
+function dropNativeCaches() {
+  if (!window.caches) return;
+  caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('safedrive-')).map(k => caches.delete(k)))).catch(() => {});
+}
+if ('serviceWorker' in navigator) window.addEventListener('load', () => {
+  if (isNative()) {
+    navigator.serviceWorker.getRegistrations?.().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
+    dropNativeCaches();
+    return;
+  }
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+});

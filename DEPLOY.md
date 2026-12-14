@@ -4,6 +4,7 @@
 Upload the contents of the `www/` folder to any static host (Netlify, Vercel, GitHub Pages, Cloudflare Pages).
 - No build step. No environment variables.
 - Must be served over HTTPS (service worker requirement).
+- Vercel: import the repo root; `vercel.json` sets `"outputDirectory": "www"`, so no dashboard settings are needed.
 - GitHub Pages: publish the `www/` folder and keep the `.nojekyll` file inside it.
 
 ## Android APK (Capacitor)
