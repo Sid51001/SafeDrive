@@ -43,6 +43,46 @@ const ttsPlugin = () => isNative() ? window.Capacitor?.Plugins?.TextToSpeech : n
 const voiceKey = v => `${v.name}||${v.lang || ''}`;
 const rateVal = () => Math.min(2, Math.max(0.5, +store.get('rate', 1) || 1));
 let nativeVoices = [];
+
+// ---------- background reliability ----------
+// A foreground service keeps the process alive, exempt from Doze, and the plugin
+// holds a PARTIAL_WAKE_LOCK, so tick() keeps running with the screen off.
+const FG_ID = 1001, FG_CHANNEL = 'safedrive_drive';
+const fgPlugin = () => isNative() ? window.Capacitor?.Plugins?.ForegroundService : null;
+let fgRunning = false, fgPermAsked = false;
+function setFg(on) {
+  fgRunning = on;
+  if (!isNative()) return;
+  setChip('chipSvc', on ? 'ok' : 'idle', on ? 'Background: active' : 'Background: off');
+}
+async function startDriveService() {
+  const p = fgPlugin();
+  if (!p?.startForegroundService) { setFg(false); return; }
+  try {
+    try {
+      const perm = await p.checkPermissions?.();
+      if (perm && perm.display !== 'granted' && !fgPermAsked) { fgPermAsked = true; await p.requestPermissions?.(); }
+    } catch {}
+    try {
+      await p.createNotificationChannel?.({ id: FG_CHANNEL, name: 'Drive session', description: 'Keeps voice reminders running while the screen is off', importance: 2 });
+    } catch {}
+    await p.startForegroundService({
+      id: FG_ID,
+      title: 'SafeDrive is running',
+      body: 'Voice reminders stay on with the screen off.',
+      smallIcon: 'ic_stat_safedrive',
+      silent: true,
+      notificationChannelId: FG_CHANNEL
+    });
+    setFg(true);
+  } catch { setFg(false); }
+}
+async function stopDriveService() {
+  const p = fgPlugin();
+  setFg(false);
+  if (!p?.stopForegroundService) return;
+  try { await p.stopForegroundService(); } catch {}
+}
 function unlock() {
   try { const C = window.AudioContext || window.webkitAudioContext; if (C) { actx = actx || new C(); actx.resume?.(); } } catch {}
   try { if (!isNative() && 'speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } } catch {}
@@ -68,13 +108,17 @@ function announce(text, label) {
   if (Date.now() < muteUntil) { addLog(label, 'muted'); return; }
   queue.push({ text, label }); pump();
 }
+let speakToken = 0, speakStartedAt = 0, speakMaxMs = 0, speakLabel = '';
 function pump() {
   if (speaking || !queue.length) return;
   const it = queue.shift(); speaking = true;
+  const token = ++speakToken;
+  speakStartedAt = Date.now(); speakMaxMs = it.text.length*130 + 15000; speakLabel = it.label;
+  const stale = () => token !== speakToken;
   let started = false, wd;
   let fin = false;
-  const done = () => { if (fin) return; fin = true; clearTimeout(wd); $('dash').classList.remove('talking'); const next = () => { speaking = false; pump(); }; queue.length ? setTimeout(next, 3000) : next(); };  // 3 s gap if reminders overlap
-  const fail = () => { setChip('chipVoice','bad', isNative() ? 'Voice error' : 'Voice blocked'); beep(); navigator.vibrate?.([300,150,300]); addLog(it.label, 'alert only'); done(); };
+  const done = () => { if (stale() || fin) return; fin = true; speakStartedAt = 0; clearTimeout(wd); $('dash').classList.remove('talking'); const next = () => { speaking = false; pump(); }; queue.length ? setTimeout(next, 3000) : next(); };  // 3 s gap if reminders overlap
+  const fail = () => { if (stale()) return; setChip('chipVoice','bad', isNative() ? 'Voice error' : 'Voice blocked'); beep(); navigator.vibrate?.([300,150,300]); addLog(it.label, 'alert only'); done(); };
   if (isNative()) {
     const p = ttsPlugin();
     if (!p?.speak) { fail(); return; }
@@ -82,7 +126,7 @@ function pump() {
     const opts = { text: it.text, lang: v?.lang || 'en-SG', rate: rateVal(), pitch: 1.0, volume: 1.0 };
     if (idx >= 0) opts.voice = idx;
     let settled = false;
-    const finish = good => { if (settled) return; settled = true; clearTimeout(wd); good ? (addLog(it.label, 'spoken'), done()) : fail(); };
+    const finish = good => { if (stale() || settled) return; settled = true; clearTimeout(wd); good ? (addLog(it.label, 'spoken'), done()) : fail(); };
     setChip('chipVoice','ok','Voice: Enabled'); $('dash').classList.add('talking');
     wd = setTimeout(() => { if (settled) return; try { p.stop?.(); } catch {} finish(false); }, it.text.length*130 + 10000);
     p.speak(opts).then(() => finish(true)).catch(() => finish(false));
@@ -97,6 +141,19 @@ function pump() {
   u.onerror = e => (e.error === 'interrupted' || e.error === 'canceled') ? done() : fail();
   wd = setTimeout(() => { if (!started) fail(); else { try { speechSynthesis.cancel(); } catch {} done(); } }, it.text.length*130 + 5000);
   try { speechSynthesis.speak(u); } catch { fail(); }
+}
+// Watchdog that survives throttled timers: tick() runs off Date.now(), so a
+// native onDone that never arrives can no longer block every later reminder.
+function selfHeal() {
+  if (!speaking || !speakStartedAt || !speakMaxMs) return;
+  if (Date.now() - speakStartedAt <= speakMaxMs) return;
+  const label = speakLabel;
+  speakToken++; speakStartedAt = 0; speaking = false;
+  try { ttsPlugin()?.stop?.(); } catch {}
+  try { speechSynthesis.cancel(); } catch {}
+  $('dash').classList.remove('talking');
+  addLog(label || 'Voice', 'timed out');
+  setTimeout(pump, 1000);
 }
 function acquireWake() {
   if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
@@ -213,7 +270,7 @@ async function startSession(resumed) {
   if (!Number.isFinite(firstTs) || firstTs <= 0) { firstTs = Date.now(); store.set('first_'+date, String(firstTs)); }
   session = { runStart: Date.now(), startTs: resumed ? (+store.get('sessTs', 0) || Date.now()) : Date.now(), base: firstTs };
   starting = false;
-  store.set('sessTs', String(session.startTs)); store.set('active', '1'); acquireWake();
+  store.set('sessTs', String(session.startTs)); store.set('active', '1'); acquireWake(); startDriveService();
   let spoke = false;
   if (!resumed) {
     const w = defaults.find(r => r.kind === 'welcome');
@@ -228,8 +285,9 @@ async function startSession(resumed) {
 }
 function endSession() {
   if (!session) return;
-  session = null; queue = []; speaking = false; try { speechSynthesis.cancel(); } catch {}
+  session = null; queue = []; speaking = false; speakToken++; speakStartedAt = 0; try { speechSynthesis.cancel(); } catch {}
   if (isNative()) { try { ttsPlugin()?.stop?.()?.catch?.(() => {}); } catch {} }
+  stopDriveService();
   unlockSession();
   store.set('active', '0');
   $('startBtn').hidden = false; $('endBtn').hidden = true;
@@ -252,8 +310,11 @@ function runDue(now, date) {
 function tick() {
   const now = sgtNow(), date = dateOf(now);
   if (date !== firedDate) syncDay(date);
-  $('clock').textContent = `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())} SGT`;
   if (session) runDue(now, date);
+  selfHeal();
+  // Skip DOM work while the screen is off; catch up on visibilitychange.
+  if (document.visibilityState !== 'visible') return;
+  $('clock').textContent = `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())} SGT`;
   render(now);
 }
 function render(now = sgtNow()) {
@@ -350,6 +411,7 @@ document.addEventListener('DOMContentLoaded', () => {
   setTheme(theme); document.documentElement.dataset.size = store.get('size', 'normal');
   $('large').checked = store.get('size','normal') === 'large'; $('rate').value = store.get('rate', 1);
   $('startBtn').disabled = true;
+  if (!isNative()) $('chipSvc').hidden = true; else setFg(false);
   syncDay(dateOf(sgtNow())); load(); tick(); acquireWake(); setInterval(tick, 1000);
   if (store.get('active','0') === '1' && Date.now() - (+store.get('sessTs', 0)) < 12*3600e3) $('resumeBar').hidden = false;
   $('clearLog').onclick = clearLog; $('startBtn').onclick = () => startSession(false); $('endBtn').onclick = endSession; $('resumeBtn').onclick = () => startSession(true);
@@ -366,7 +428,12 @@ document.addEventListener('DOMContentLoaded', () => {
   $('reminderList').onchange = e => { const id = e.target.dataset.id; if (!id) return; e.target.checked ? disabled.delete(id) : disabled.add(id); store.set('disabled', JSON.stringify([...disabled])); listSig = ''; render(); };
   if (isNative()) loadNativeVoices().then(fillVoices);
   else if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = fillVoices;
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { acquireWake(); if (session) actx?.resume?.(); tick(); } });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    acquireWake();
+    if (session) { actx?.resume?.(); if (isNative() && !fgRunning) startDriveService(); }
+    tick();
+  });
   window.addEventListener('storage', e => {
     if (e.key === 'customReminders') {
       try { custom = cleanCustom(JSON.parse(e.newValue || '[]')); } catch { custom = []; }

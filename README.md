@@ -1,8 +1,8 @@
 # SafeDrive
 
-A zero-backend, foreground-only PWA that speaks driving-safety reminders at set times (SGT).
+A zero-backend voice reminder app for driving-safety prompts at set times (SGT).
 
-**Important:** reminders only play while the app is open and the screen is on. Phones freeze web pages in the background, so a web app cannot remind you with the screen locked. For real background reminders you need a native wrapper with scheduled notifications (see DEPLOY.md).
+The Android build runs a foreground service while a drive session is active, so reminders keep speaking with the screen off or while another app (for example Google Maps) is in front. The browser/PWA build stays foreground-only: browsers freeze background pages, so keep the tab visible there. See [Background reliability](#background-reliability-android).
 
 ## Run
 Serve over localhost or HTTPS: `npx serve www`
@@ -19,3 +19,17 @@ Next-reminder countdown, per-reminder On switches, today's log, 15-minute mute, 
 
 ## Voice
 On Android, the app uses the native `@capacitor-community/text-to-speech` plugin, so voice playback is not blocked by browser autoplay rules and the voice list comes from the Android TTS engine. In a normal desktop browser it falls back to `window.speechSynthesis`.
+
+## Background reliability (Android)
+Starting a session calls `ForegroundService.startForegroundService()` from `@capawesome-team/capacitor-android-foreground-service`:
+
+- A persistent "SafeDrive is running" notification appears in the quiet `safedrive_drive` channel.
+- The service holds a `PARTIAL_WAKE_LOCK`, keeps the app process out of the cached/frozen state and is exempt from Doze, so the 1-second ticker keeps running with the screen off.
+- `tick()` always recomputes time from `Date.now()`, so a delayed tick catches up instead of drifting.
+- If a reminder is still within the 2-minute grace window it is spoken; otherwise it is logged as missed.
+- Ending the session stops the service and removes the notification.
+- `tick()` skips DOM updates while the page is hidden and refreshes on return, to save battery on long trips.
+
+Android 13+ asks for notification permission the first time you tap Start. If it is denied the service still runs, but the reminder notification is hidden.
+
+The plugin adds `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `WAKE_LOCK` and the service/receiver declarations to `android/app/src/main/AndroidManifest.xml`. Do not run `npx cap add android` over the committed project, or those entries are lost — see DEPLOY.md.
